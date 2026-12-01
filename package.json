@@ -67,7 +67,6 @@
       ]
     },
     "moduleNameMapper": {
-      "^puppeteer$": "<rootDir>/__tests__/mocks/puppeteer.ts",
       "^(\\.{1,2}/.*)\\.js$": "$1"
     },
     "coverageReporters": [
@@ -82,9 +81,7 @@
   },
   "dependencies": {
     "@actions/core": "^1.11.1",
-    "@puppeteer/browsers": "^3.0.4",
     "axios": "^1.7.9",
-    "puppeteer": "^25.1.0",
     "yauzl": "^3.4.0",
     "yazl": "^3.3.1"
   },

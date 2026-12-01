@@ -52,6 +52,7 @@ export interface SSOResponseBody {
 export enum Urls {
   API = 'https://portal-api.cfx.re/v1/',
   SSO = 'auth/discourse?return=',
+  SSO_CALLBACK = 'auth/discourse',
   REUPLOAD = 'assets/{id}/re-upload',
   BEGIN_UPLOAD = 'assets/{id}/versions/{version_id}/upload',
   FINALIZE_UPLOAD = 'assets/{id}/versions/{version_id}/upload/finalize',

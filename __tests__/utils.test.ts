@@ -6,22 +6,16 @@ import path from 'path'
 import yazl from 'yazl'
 import {
   coreMock,
-  puppeteerBrowsersMock,
   registerAxiosMock,
   registerCoreMock,
-  registerPuppeteerBrowsersMock,
   resetPackageMocks
 } from './helpers/mocks.js'
 
 registerAxiosMock()
 registerCoreMock()
-registerPuppeteerBrowsersMock()
 
 const axios = (await import('axios')).default
 const core = await import('@actions/core')
-const { PUPPETEER_REVISIONS } = await import(
-  'puppeteer-core/internal/revisions.js'
-)
 const { Urls } = await import('../src/types.js')
 const {
   getUrl,
@@ -36,7 +30,7 @@ const {
   deleteIfExists,
   getAssetVersions,
   deleteAssetVersion,
-  preparePuppeteer,
+  loginToPortal,
   zipAsset
 } = await import('../src/utils.js')
 
@@ -169,48 +163,142 @@ describe('utils', () => {
     })
   })
 
-  describe('preparePuppeteer', () => {
-    it('should skip if RUNNER_TEMP is not set', async () => {
-      delete process.env.RUNNER_TEMP
+  describe('loginToPortal', () => {
+    const forumUrl = 'https://forum.cfx.re/session/sso_provider?sig=a&sso=b'
+    const callbackUrl =
+      'https://portal.cfx.re/authenticate?return=&sso=SSO_PAYLOAD&sig=SIG_VALUE'
 
-      await expect(preparePuppeteer()).resolves.toBeUndefined()
-      expect(core.info as jest.Mock).toHaveBeenCalledWith(
-        'Running locally, skipping Puppeteer setup ...'
+    beforeEach(() => {
+      ;(core.getInput as jest.Mock).mockImplementation((name: string) =>
+        name === 'cookie' ? 'forum-token' : ''
       )
     })
 
-    it('should install Chrome if not installed', async () => {
-      process.env.RUNNER_TEMP = '/tmp'
-      puppeteerBrowsersMock.getInstalledBrowsers.mockResolvedValue([])
-      puppeteerBrowsersMock.install.mockResolvedValue({
-        executablePath: '/chrome'
+    it('should log in and return the portal session cookies', async () => {
+      ;(axios.get as jest.Mock)
+        .mockResolvedValueOnce({
+          data: { url: forumUrl },
+          headers: {
+            'set-cookie': [
+              'sso-nonce=nonce; Path=/; HttpOnly',
+              'sso-nonce-sig=nonce-sig; Path=/'
+            ]
+          }
+        })
+        .mockResolvedValueOnce({
+          status: 302,
+          headers: { location: callbackUrl }
+        })
+      ;(axios.post as jest.Mock).mockResolvedValueOnce({
+        headers: {
+          'set-cookie': [
+            'jwt=jwt-token; Path=/; HttpOnly',
+            'refresh-token=refresh; Path=/; HttpOnly'
+          ]
+        }
       })
 
-      const executablePath = await preparePuppeteer()
+      const cookies = await loginToPortal(3)
 
-      expect(puppeteerBrowsersMock.install).toHaveBeenCalledWith(
+      expect(cookies).toBe(
+        'sso-nonce=nonce; sso-nonce-sig=nonce-sig; jwt=jwt-token; refresh-token=refresh'
+      )
+      expect(axios.get as jest.Mock).toHaveBeenNthCalledWith(
+        1,
+        getUrl('SSO'),
+        expect.anything()
+      )
+      expect(axios.get as jest.Mock).toHaveBeenNthCalledWith(
+        2,
+        forumUrl,
         expect.objectContaining({
-          browser: puppeteerBrowsersMock.Browser.CHROME,
-          buildId: PUPPETEER_REVISIONS.chrome
+          headers: expect.objectContaining({ Cookie: '_t=forum-token' }),
+          maxRedirects: 0
         })
       )
-      expect(executablePath).toBe('/chrome')
+      expect(axios.post as jest.Mock).toHaveBeenCalledWith(
+        getUrl('SSO_CALLBACK'),
+        { sso: 'SSO_PAYLOAD', sig: 'SIG_VALUE' },
+        expect.objectContaining({
+          headers: expect.objectContaining({
+            Cookie: 'sso-nonce=nonce; sso-nonce-sig=nonce-sig'
+          })
+        })
+      )
+      expect(core.info as jest.Mock).toHaveBeenCalledWith(
+        'Redirected to CFX Portal.'
+      )
     })
 
-    it('should not install Chrome if the expected build is already installed', async () => {
-      process.env.RUNNER_TEMP = '/tmp'
-      puppeteerBrowsersMock.getInstalledBrowsers.mockResolvedValue([
-        {
-          browser: puppeteerBrowsersMock.Browser.CHROME,
-          buildId: PUPPETEER_REVISIONS.chrome,
-          executablePath: '/cached-chrome'
-        }
-      ])
+    it('should retry requesting the SSO URL', async () => {
+      jest.useFakeTimers()
 
-      const executablePath = await preparePuppeteer()
+      try {
+        ;(axios.get as jest.Mock)
+          .mockRejectedValueOnce(new Error('network'))
+          .mockResolvedValueOnce({
+            data: { url: forumUrl },
+            headers: {}
+          })
+          .mockResolvedValueOnce({
+            status: 302,
+            headers: { location: callbackUrl }
+          })
+        ;(axios.post as jest.Mock).mockResolvedValueOnce({
+          headers: { 'set-cookie': ['jwt=jwt-token'] }
+        })
 
-      expect(puppeteerBrowsersMock.install).not.toHaveBeenCalled()
-      expect(executablePath).toBe('/cached-chrome')
+        const promise = loginToPortal(3)
+        await jest.runAllTimersAsync()
+
+        await expect(promise).resolves.toBe('jwt=jwt-token')
+        expect(axios.get as jest.Mock).toHaveBeenCalledTimes(3)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('should fail if the SSO URL cannot be requested', async () => {
+      jest.useFakeTimers()
+
+      try {
+        ;(axios.get as jest.Mock).mockRejectedValue(new Error('network'))
+
+        const promise = loginToPortal(2).catch((error: unknown) => error)
+        await jest.runAllTimersAsync()
+
+        expect(await promise).toEqual(
+          new Error('Failed to request SSO URL after 2 attempts.')
+        )
+        expect(axios.get as jest.Mock).toHaveBeenCalledTimes(2)
+      } finally {
+        jest.useRealTimers()
+      }
+    })
+
+    it('should fail if the forum does not redirect back to the portal', async () => {
+      ;(axios.get as jest.Mock)
+        .mockResolvedValueOnce({ data: { url: forumUrl }, headers: {} })
+        .mockResolvedValueOnce({ status: 200, headers: {} })
+
+      await expect(loginToPortal(1)).rejects.toThrow(
+        'Redirect failed. Make sure the provided Cookie is valid.'
+      )
+      expect(axios.post as jest.Mock).not.toHaveBeenCalled()
+    })
+
+    it('should fail if the portal does not issue a session', async () => {
+      ;(axios.get as jest.Mock)
+        .mockResolvedValueOnce({ data: { url: forumUrl }, headers: {} })
+        .mockResolvedValueOnce({
+          status: 302,
+          headers: { location: callbackUrl }
+        })
+      ;(axios.post as jest.Mock).mockResolvedValueOnce({ headers: {} })
+
+      await expect(loginToPortal(1)).rejects.toThrow(
+        'Redirect failed. Make sure the provided Cookie is valid.'
+      )
     })
   })
 

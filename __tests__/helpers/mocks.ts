@@ -17,12 +17,6 @@ export const axiosMock = {
   isAxiosError: jest.fn()
 }
 
-export const puppeteerBrowsersMock = {
-  Browser: { CHROME: 'chrome' },
-  getInstalledBrowsers: jest.fn(),
-  install: jest.fn()
-}
-
 export function registerCoreMock(): void {
   jest.unstable_mockModule('@actions/core', () => coreMock)
 }
@@ -34,13 +28,7 @@ export function registerAxiosMock(): void {
   }))
 }
 
-export function registerPuppeteerBrowsersMock(): void {
-  jest.unstable_mockModule('@puppeteer/browsers', () => puppeteerBrowsersMock)
-}
-
 export function resetPackageMocks(): void {
   Object.values(coreMock).forEach(mock => mock.mockReset())
   Object.values(axiosMock).forEach(mock => mock.mockReset())
-  puppeteerBrowsersMock.getInstalledBrowsers.mockReset()
-  puppeteerBrowsersMock.install.mockReset()
 }

@@ -11,7 +11,7 @@ const utilsMock = {
   resolveAssetId: jest.fn(),
   getEnv: jest.fn(),
   getUrl: jest.fn(),
-  preparePuppeteer: jest.fn(),
+  loginToPortal: jest.fn(),
   zipAsset: jest.fn(),
   isBetaAsset: jest.fn(),
   getFxManifestVersion: jest.fn(),
@@ -39,48 +39,17 @@ jest.unstable_mockModule('fs', () => {
 
 const core = await import('@actions/core')
 const main = await import('../src/main.js')
-const puppeteer = (await import('puppeteer')).default
 const utils = await import('../src/utils.js')
 const axios = (await import('axios')).default
 const fs = await import('fs')
 
 describe('main', () => {
-  let browserMock: {
-    newPage: jest.Mock
-    close: jest.Mock
-    setCookie: jest.Mock
-    cookies: jest.Mock
-  }
-  let pageMock: {
-    goto: jest.Mock
-    evaluate: jest.Mock
-    url: jest.Mock
-    close: jest.Mock
-  }
-
   beforeEach(() => {
     resetPackageMocks()
     Object.values(utilsMock).forEach(mock => mock.mockReset())
     Object.values(fsMock).forEach(mock => mock.mockReset())
     fsMock.statSync.mockReturnValue({ size: 0 })
-
-    pageMock = {
-      goto: jest.fn(),
-      evaluate: jest.fn(),
-      url: jest.fn().mockReturnValue('https://portal.cfx.re'),
-      close: jest.fn()
-    }
-
-    browserMock = {
-      newPage: jest.fn().mockResolvedValue(pageMock),
-      close: jest.fn(),
-      setCookie: jest.fn(),
-      cookies: jest
-        .fn()
-        .mockResolvedValue([{ name: '_t', value: 'test-cookie' }])
-    }
-    ;(puppeteer.launch as jest.Mock).mockResolvedValue(browserMock)
-    ;(utils.preparePuppeteer as jest.Mock).mockResolvedValue('/chrome')
+    ;(utils.loginToPortal as jest.Mock).mockResolvedValue('session-cookie')
     ;(core.getInput as jest.Mock).mockImplementation((name: string) => {
       switch (name) {
         case 'maxRetries':
@@ -117,7 +86,6 @@ describe('main', () => {
       }
     })
 
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
     fsMock.statSync.mockReturnValue({ size: 15 })
     ;(axios.post as jest.Mock)
       .mockResolvedValueOnce({ data: { asset_id: 123, version_id: 456 } })
@@ -187,8 +155,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
     ;(axios.post as jest.Mock)
       .mockResolvedValueOnce({ data: { asset_id: 123, version_id: 456 } })
       .mockResolvedValueOnce({
@@ -241,9 +207,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
     ;(fs.statSync as jest.Mock).mockReturnValue({ size: 0 })
@@ -275,9 +238,6 @@ describe('main', () => {
           return 'false'
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
     ;(axios.post as jest.Mock).mockResolvedValue({
@@ -293,20 +253,18 @@ describe('main', () => {
     await main.run()
 
     expect(core.setFailed).not.toHaveBeenCalled()
-    expect(utils.preparePuppeteer).toHaveBeenCalled()
-    expect(puppeteer.launch as jest.Mock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        executablePath: '/chrome'
-      })
-    )
-    expect(pageMock.goto).toHaveBeenCalledWith(
-      'https://sso-url',
-      expect.anything()
-    )
+    expect(utils.loginToPortal).toHaveBeenCalledWith(1)
     expect(core.info).toHaveBeenCalledWith(
       'Redirected to CFX Portal. Uploading file ...'
     )
-    expect(browserMock.close).toHaveBeenCalled()
+    expect(axios.post).toHaveBeenNthCalledWith(
+      1,
+      'https://api/REUPLOAD',
+      expect.anything(),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Cookie: 'session-cookie' })
+      })
+    )
   })
 
   it('should resolve assetId from assetName if assetId is not provided', async () => {
@@ -324,9 +282,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.resolveAssetId as jest.Mock).mockResolvedValue('789')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
@@ -363,9 +318,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(axios.post as jest.Mock).mockResolvedValue({
       data: { asset_id: 123, version_id: 456, errors: null, parts: [] }
@@ -400,9 +352,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
     ;(axios.post as jest.Mock).mockResolvedValue({
@@ -457,9 +406,6 @@ describe('main', () => {
             return ''
         }
       })
-
-      pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-      pageMock.url.mockReturnValue('https://portal.cfx.re')
       ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
       ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
       ;(axios.post as jest.Mock).mockResolvedValue({
@@ -521,9 +467,6 @@ describe('main', () => {
           return ''
       }
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
     ;(utils.getFxManifestVersion as jest.Mock).mockReturnValue('1.0.0')
     ;(utils.getChangelog as jest.Mock).mockReturnValue('test changelog')
     ;(axios.post as jest.Mock).mockResolvedValue({
@@ -563,12 +506,9 @@ describe('main', () => {
       return ''
     })
 
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
-
     await main.run()
 
-    expect(core.info).toHaveBeenCalledWith('Redirected to CFX Portal.')
+    expect(utils.loginToPortal).toHaveBeenCalledWith(1)
     expect(core.info).toHaveBeenCalledWith('Skipping upload...')
     expect(axios.post).not.toHaveBeenCalled()
   })
@@ -580,9 +520,6 @@ describe('main', () => {
       if (name === 'zipPath') return 'test.zip'
       return ''
     })
-
-    pageMock.evaluate.mockResolvedValueOnce({ url: 'https://forum-redirect' })
-    pageMock.url.mockReturnValue('https://portal.cfx.re')
 
     const mockError = new Error('API Error')
     const axiosError = mockError as unknown as {

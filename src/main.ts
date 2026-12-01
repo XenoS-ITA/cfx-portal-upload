@@ -1,6 +1,4 @@
 import * as core from '@actions/core'
-import puppeteer from 'puppeteer'
-import type { Browser, Page } from 'puppeteer'
 import axios from 'axios'
 
 import { createReadStream, statSync } from 'fs'
@@ -8,7 +6,6 @@ import { basename } from 'path'
 import {
   BeginUploadResponse,
   ReUploadResponse,
-  SSOResponseBody,
   UploadedPart,
   UploadPart
 } from './types.js'
@@ -17,7 +14,7 @@ import {
   resolveAssetId,
   getEnv,
   getUrl,
-  preparePuppeteer,
+  loginToPortal,
   zipAsset,
   isBetaAsset,
   getFxManifestVersion,
@@ -31,19 +28,7 @@ import {
  * @returns {Promise<void>} Resolves when the action is complete.
  */
 export async function run(): Promise<void> {
-  let browser: Browser | undefined
-
   try {
-    const executablePath = await preparePuppeteer()
-
-    browser = await puppeteer.launch({
-      headless: true,
-      executablePath,
-      args: ['--no-sandbox', '--disable-setuid-sandbox']
-    })
-
-    const page = await browser.newPage()
-
     let assetId = core.getInput('assetId')
     let assetName = core.getInput('assetName')
 
@@ -60,7 +45,7 @@ export async function run(): Promise<void> {
     }
 
     if (skipUpload) {
-      await loginToPortal(browser, page, maxRetries)
+      await loginToPortal(maxRetries)
       core.info('Skipping upload...')
       return
     }
@@ -86,10 +71,9 @@ export async function run(): Promise<void> {
 
     const version = await getFxManifestVersion(zipPath)
 
-    await loginToPortal(browser, page, maxRetries)
+    const cookies = await loginToPortal(maxRetries)
 
     core.info('Redirected to CFX Portal. Uploading file ...')
-    const cookies = await getCookies(browser)
 
     if (assetName) {
       assetId = await resolveAssetId(assetName, cookies)
@@ -160,127 +144,7 @@ export async function run(): Promise<void> {
     } else if (error instanceof Error) {
       core.setFailed(error.message)
     }
-  } finally {
-    await browser?.close()
   }
-}
-
-/**
- * Logs in to the CFX Portal and waits for the page to load.
- * If the login fails, it will retry up to `maxRetries` times.
- * @param browser
- * @param page
- * @param maxRetries
- * @throws If the login fails after `maxRetries` attempts.
- */
-async function loginToPortal(
-  browser: Browser,
-  page: Page,
-  maxRetries: number
-): Promise<void> {
-  const redirectUrl = await getRedirectUrl(page, maxRetries)
-  await setForumCookie(browser, page)
-
-  await page.goto(redirectUrl, {
-    waitUntil: 'networkidle0'
-  })
-
-  if (page.url().includes('portal.cfx.re')) {
-    core.info('Redirected to CFX Portal.')
-    return
-  }
-
-  throw new Error('Redirect failed. Make sure the provided Cookie is valid.')
-}
-
-/**
- * Navigates to the SSO URL and waits for the page to load.
- * If the navigation fails, it will retry up to `maxRetries` times.
- * @param page
- * @param maxRetries
- * @returns {Promise<string>} The redirect URL.
- * @throws If the navigation fails after `maxRetries` attempts.
- */
-async function getRedirectUrl(page: Page, maxRetries: number): Promise<string> {
-  let loaded = false
-  let attempt = 0
-  let redirectUrl = null
-
-  while (!loaded && attempt < maxRetries) {
-    try {
-      core.info('Navigating to SSO URL ...')
-
-      await page.goto(getUrl('SSO'), {
-        waitUntil: 'networkidle0'
-      })
-
-      core.info('Navigated to SSO URL. Parsing response body ...')
-
-      const responseBody = await page.evaluate(
-        () => JSON.parse(document.body.innerText) as SSOResponseBody
-      )
-
-      core.debug('Parsed response body.')
-
-      redirectUrl = responseBody.url
-
-      core.info('Redirected to Forum Origin ...')
-
-      const forumUrl = new URL(redirectUrl).origin
-      await page.goto(forumUrl)
-
-      loaded = true
-    } catch {
-      core.info(`Failed to navigate to SSO URL. Retrying in 1 seconds...`)
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      attempt++
-    }
-  }
-
-  if (!loaded || redirectUrl == null) {
-    throw new Error(
-      `Failed to navigate to SSO URL after ${maxRetries} attempts.`
-    )
-  }
-
-  return redirectUrl
-}
-
-/**
- * Sets the cookie for the cfx.re login.
- * @param browser
- * @param page
- * @returns {Promise<void>} Resolves when the cookie has been set.
- */
-async function setForumCookie(browser: Browser, page: Page): Promise<void> {
-  core.info('Setting cookies ...')
-
-  await browser.setCookie({
-    name: '_t',
-    value: core.getInput('cookie'),
-    domain: 'forum.cfx.re',
-    path: '/',
-    expires: -1,
-    httpOnly: true,
-    secure: true
-  })
-
-  await page.evaluate(() => document.write('Cookie' + document.cookie))
-
-  core.info('Cookies set. Following redirect...')
-}
-
-/**
- * Gets the cookies from the browser.
- * @param browser
- * @returns {Promise<string>} Resolves with the cookies as a string.
- */
-async function getCookies(browser: Browser): Promise<string> {
-  return await browser
-    .cookies()
-    .then(cookies =>
-      cookies.map(cookie => `${cookie.name}=${cookie.value}`).join('; ')
-    )
 }
 
 /**

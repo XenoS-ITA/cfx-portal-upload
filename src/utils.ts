@@ -1,8 +1,4 @@
-import { Browser, getInstalledBrowsers, install } from '@puppeteer/browsers'
-import { PUPPETEER_REVISIONS } from 'puppeteer-core/internal/revisions.js'
-import { AssetDetail, SearchResponse, Urls } from './types.js'
-import { homedir } from 'os'
-import { join } from 'path'
+import { AssetDetail, SearchResponse, SSOResponseBody, Urls } from './types.js'
 
 import * as core from '@actions/core'
 import axios from 'axios'
@@ -125,46 +121,127 @@ export async function getCachedFileContent(
   return content
 }
 
+const LOGIN_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+
 /**
- * Get the cache directory for Puppeteer.
- * @returns {string} The cache directory.
+ * Stores the cookies of a `Set-Cookie` header list in the given jar.
+ * Only the name and value are kept, attributes are irrelevant for the portal API.
  */
-function getCacheDirectory(): string {
-  return join(homedir(), '.cache', 'puppeteer')
+function storeCookies(
+  jar: Map<string, string>,
+  setCookie: string[] | undefined
+): void {
+  for (const cookie of setCookie ?? []) {
+    const pair = cookie.split(';')[0]
+    const separator = pair.indexOf('=')
+
+    if (separator > 0) {
+      jar.set(pair.slice(0, separator).trim(), pair.slice(separator + 1))
+    }
+  }
+}
+
+function serializeCookies(jar: Map<string, string>): string {
+  return [...jar].map(([name, value]) => `${name}=${value}`).join('; ')
 }
 
 /**
- * Prepare the Puppeteer environment by installing the necessary browser.
- * @returns {Promise<string | undefined>} The installed Chrome executable path.
+ * Starts the SSO flow and returns the forum URL to authenticate against.
+ * The nonce cookies handed out by the portal are stored in the jar.
+ * Retries up to `maxRetries` times.
  */
-export async function preparePuppeteer(): Promise<string | undefined> {
-  if (process.env.RUNNER_TEMP === undefined) {
-    core.info('Running locally, skipping Puppeteer setup ...')
-    return
+async function getRedirectUrl(
+  jar: Map<string, string>,
+  maxRetries: number
+): Promise<string> {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    try {
+      core.info('Requesting SSO URL ...')
+
+      const response = await axios.get<SSOResponseBody>(getUrl('SSO'), {
+        headers: { 'User-Agent': LOGIN_USER_AGENT }
+      })
+
+      if (!response.data?.url) {
+        throw new Error('The SSO response does not contain a URL.')
+      }
+
+      storeCookies(jar, response.headers['set-cookie'])
+      core.info('Received SSO URL.')
+
+      return response.data.url
+    } catch {
+      core.info('Failed to request SSO URL. Retrying in 1 seconds...')
+      await new Promise(resolve => setTimeout(resolve, 1000))
+    }
   }
 
-  const cacheDirectory = getCacheDirectory()
-  const buildId = PUPPETEER_REVISIONS.chrome
-  const installed = await getInstalledBrowsers({
-    cacheDir: cacheDirectory
-  })
-  const installedChrome = installed.find(
-    browser => browser.browser === Browser.CHROME && browser.buildId === buildId
-  )
+  throw new Error(`Failed to request SSO URL after ${maxRetries} attempts.`)
+}
 
-  if (installedChrome) {
-    core.info(`Using Chrome ${buildId} from cache ...`)
-    return installedChrome.executablePath
+/**
+ * Authenticates against the forum using the `_t` cookie and returns the
+ * `sso` and `sig` values the forum hands back to the portal.
+ */
+async function getSsoPayload(
+  redirectUrl: string
+): Promise<{ sso: string; sig: string }> {
+  core.info('Authenticating with the forum ...')
+
+  const response = await axios.get(redirectUrl, {
+    headers: {
+      'User-Agent': LOGIN_USER_AGENT,
+      Cookie: `_t=${core.getInput('cookie')}`
+    },
+    maxRedirects: 0,
+    validateStatus: status => status >= 200 && status < 400
+  })
+
+  const location = response.headers['location'] as string | undefined
+  const params = location ? new URL(location, redirectUrl).searchParams : null
+  const sso = params?.get('sso')
+  const sig = params?.get('sig')
+
+  if (!sso || !sig) {
+    throw new Error('Redirect failed. Make sure the provided Cookie is valid.')
   }
 
-  core.info(`Installing Chrome ${buildId} ...`)
-  const browser = await install({
-    cacheDir: cacheDirectory,
-    browser: Browser.CHROME,
-    buildId
+  return { sso, sig }
+}
+
+/**
+ * Logs in to the CFX Portal using the forum cookie, without a browser.
+ * @param maxRetries The maximum number of attempts to start the SSO flow.
+ * @returns {Promise<string>} The portal session cookies as a `Cookie` header value.
+ * @throws If the login fails.
+ */
+export async function loginToPortal(maxRetries: number): Promise<string> {
+  const jar = new Map<string, string>()
+
+  const redirectUrl = await getRedirectUrl(jar, maxRetries)
+  const payload = await getSsoPayload(redirectUrl)
+
+  core.info('Forum authenticated. Signing in to the portal ...')
+
+  const response = await axios.post(getUrl('SSO_CALLBACK'), payload, {
+    headers: {
+      'User-Agent': LOGIN_USER_AGENT,
+      Origin: 'https://portal.cfx.re',
+      Referer: 'https://portal.cfx.re/',
+      Cookie: serializeCookies(jar)
+    }
   })
 
-  return browser.executablePath
+  storeCookies(jar, response.headers['set-cookie'])
+
+  if (!jar.has('jwt')) {
+    throw new Error('Redirect failed. Make sure the provided Cookie is valid.')
+  }
+
+  core.info('Redirected to CFX Portal.')
+
+  return serializeCookies(jar)
 }
 
 export async function resolveAssetId(
